@@ -5,11 +5,14 @@ import type { Thought, Words } from '../types'
 import { EN, JA, LANGUAGES, isRtl, isSurely, nameOf, normalize } from './languages'
 
 const PANE = 'thinking-translation'
-const KEEP = 100 // thoughts kept per session
-const FLUSH = 500 // a long thought is translated in parts, cut at a paragraph past this length
+const KEEP = 300 // thoughts kept per session
+const SESSIONS = 12 // sessions whose translations are stored, to show again after a restart
+const STORED = 200_000 // characters stored per session, so all of them fit the store
+const RETRIES = [2_000, 10_000] // waits before a failed translation is sent again
+const FLUSH = 300 // a long thought is translated in parts, cut at a paragraph past this length
 const RECENT = 10 // how many to go back over, and to redo when the language changes
 const HEAD = 80 // how much of a reply's text is kept to find its row
-const IN_GROUP = 3 // translations shown over a folded run of tool calls
+const IN_GROUP = 3 // thoughts shown over a folded run of tool calls, where all are drawn whole
 const SAME = '[[SAME]]'
 
 const thoughts = atom({ plugin: 'thinking-translation', key: 'thoughts' } as const, [], {
@@ -34,6 +37,16 @@ const isFolded = atom({ plugin: 'thinking-translation', key: 'isFolded' } as con
 const opened = atom({ plugin: 'thinking-translation', key: 'opened' } as const, [], {
   shape: 'opened-1',
 })
+
+// Thoughts whose row is not there yet: they show over the working line meanwhile
+const live = atom({ plugin: 'thinking-translation', key: 'live' } as const, [], {
+  shape: 'live-1',
+})
+
+// Waiting for a surface: at a session's start the app may attach after the first thought
+const parked = new Set<string>()
+let restored = ''
+let isSaving = false
 
 const system = (to: string) =>
   [
@@ -62,7 +75,11 @@ const make = (to: string, id: string, source: string, place: Place = {}): Though
 const patch = ($: EngineInterface, id: string, change: Partial<Thought>) =>
   update($, thoughts, list => list.map(t => (t.id === id ? { ...t, ...change } : t)))
 
-async function translate($: EngineInterface, id: string, source: string) {
+async function translate($: EngineInterface, id: string, source: string, tries = 0) {
+  if ((await $.session.surfaces()).length === 0) {
+    parked.add(id)
+    return
+  }
   const to = await read($, language)
   let text = ''
   try {
@@ -79,9 +96,70 @@ async function translate($: EngineInterface, id: string, source: string) {
   }
   // The language changed meanwhile: drop this one, setLanguage has asked again
   if ((await read($, language)) !== to) return
-  if (text === '') await patch($, id, { status: 'failed' })
-  else if (text.includes(SAME)) await patch($, id, { text: source, status: 'same' })
-  else await patch($, id, { text, status: 'done' })
+  if (text === '') {
+    const wait = RETRIES[tries]
+    if (wait !== undefined && (await read($, isOn))) $.clock.after(wait, () => translate($, id, source, tries + 1))
+    else await patch($, id, { status: 'failed' })
+  } else if (text.includes(SAME)) await patch($, id, { text: source, status: 'same' })
+  else {
+    await patch($, id, { text, status: 'done' })
+    saveSoon($)
+  }
+}
+
+async function unpark($: EngineInterface) {
+  if (parked.size === 0 || !(await read($, isOn)) || (await $.session.surfaces()).length === 0) return
+  const ids = [...parked]
+  parked.clear()
+  for (const t of await read($, thoughts)) if (ids.includes(t.id)) later($, t)
+}
+
+// The session's state ends with its process: the store brings translations back after a restart
+const saveSoon = ($: EngineInterface) => {
+  if (isSaving) return
+  isSaving = true
+  $.clock.after(3_000, async () => {
+    isSaving = false
+    await save($)
+  })
+}
+
+async function save($: EngineInterface) {
+  try {
+    const key = `log:${await $.session.id()}`
+    const kept: Thought[] = []
+    let size = 0
+    for (const t of [...(await read($, thoughts))].reverse()) {
+      if (t.status !== 'done' || (t.toolId === undefined && t.before === undefined)) continue
+      size += t.text.length + 200
+      if (size > STORED) break
+      kept.unshift({ ...t, source: '' }) // the original is in the transcript already
+    }
+    if (kept.length === 0) return
+    const logs = (await $.store.keys()).filter(k => k.startsWith('log:') && k !== key)
+    for (const old of logs.slice(0, Math.max(0, logs.length - SESSIONS + 1))) await $.store.delete(old)
+    await $.store.delete(key) // set again last, so the oldest used goes first
+    await $.store.set(key, kept)
+  } catch {
+    // shown for this run all the same
+  }
+}
+
+async function restore($: EngineInterface) {
+  try {
+    const session = await $.session.id()
+    if (session === restored) return
+    restored = session
+    const kept = await $.store.get(`log:${session}`)
+    if (!Array.isArray(kept)) return
+    const good = (kept as Thought[]).filter(t => typeof t?.id === 'string' && typeof t.text === 'string' && t.status === 'done')
+    await update($, thoughts, now => {
+      const ids = new Set(now.map(t => t.id))
+      return [...good.filter(t => !ids.has(t.id)), ...now].slice(-KEEP)
+    })
+  } catch {
+    // nothing to bring back
+  }
 }
 
 // Runs apart from the reply's stream, so translating never holds Claude up
@@ -107,7 +185,8 @@ const split = (text: string) => {
 
 async function backfill($: EngineInterface) {
   const to = await read($, language)
-  const known = (await read($, thoughts)).map(t => t.source)
+  const listed = await read($, thoughts)
+  const known = listed.map(t => t.source)
   const found: Thought[][] = []
   for (const message of await $.session.messages({ as: 'api' })) {
     if (message.role !== 'assistant') continue
@@ -120,10 +199,14 @@ async function backfill($: EngineInterface) {
         .find(b => b.type === 'tool_use' || (b.type === 'text' && String(b.text).trim() !== ''))
       const place =
         after === undefined
-          ? {}
+          ? ({} as Place)
           : after.type === 'text'
             ? { before: String(after.text).trim().slice(0, HEAD) }
             : { toolId: String(after.id) }
+      // Brought back from the store, without its original
+      const isListed = (t: Thought) =>
+        t.source === '' && (place.toolId !== undefined ? t.toolId === place.toolId : place.before !== undefined && t.before === place.before)
+      if (listed.some(isListed)) return
       const id = `old-${found.length}-${source.slice(0, 40)}`
       found.push(
         split(source).map((part, n) =>
@@ -184,7 +267,7 @@ async function useLanguage($: EngineInterface, to: string, isInPane = false) {
   await update($, language, () => to)
   const list = await read($, thoughts)
   const again = list
-    .filter((t, i) => t.status === 'pending' || i >= list.length - RECENT)
+    .filter((t, i) => t.source !== '' && (t.status === 'pending' || i >= list.length - RECENT))
     .map(t => make(to, t.id, t.source, t))
   // While off nothing is sent: what is listed stays as it was translated
   if (await read($, isOn)) {
@@ -227,7 +310,7 @@ async function draw(
   surface: RenderSurface,
   table: ElementTable<RenderSurface>,
   isHere: (t: Thought) => boolean,
-  most = Infinity,
+  o: { most?: number; isLive?: boolean } = {},
 ) {
   if (!(await read($, isOn))) return null
   const { Box, Text, Button } = table
@@ -235,8 +318,12 @@ async function draw(
   const first = list[0]
   if (first === undefined) return null
   const dir = isRtl(await read($, language)) ? 'rtl' : 'ltr'
-  const more = list.length > most ? `(+${list.length - most})\n\n` : ''
-  const text = more + list.slice(-most).map(t => t.text).join('\n\n')
+  const folded = await read($, isFolded)
+  // Whole ones over a folded run would fill the screen: the latest few. Opened by hand: all
+  const places = [...new Set(list.map(t => t.toolId))]
+  const shown = folded || o.most === undefined ? places : places.slice(-o.most)
+  const more = places.length > shown.length ? `(+${places.length - shown.length})\n\n` : ''
+  const text = more + list.filter(t => shown.includes(t.toolId)).map(t => t.text).join('\n\n')
   // Sizes follow the app's own thinking row, which stands right above
   const whole = (
     <Box flexDirection="column" gap="sm">
@@ -245,13 +332,15 @@ async function draw(
       ))}
     </Box>
   )
-  if (!(await read($, isFolded))) return <Box width="92%" paddingLeft="xs" paddingRight={5}>{whole}</Box>
+  if (!folded) return <Box width="92%" paddingLeft="xs" paddingRight={5}>{whole}</Box>
 
   const id = first.id
   const isOpen = (await read($, opened)).includes(id)
   const flip = () =>
     update($, opened, ids => (ids.includes(id) ? ids.filter(i => i !== id) : [...ids, id].slice(-KEEP)))
   const mark = isOpen ? '⌄' : dir === 'rtl' ? '‹' : '›'
+  // While Claude is still thinking, the line follows the newest part
+  const line = o.isLive ? (list[list.length - 1]?.text ?? text) : text
   const { Svg } = table as ElementTable<'desktop'>
   return (
     <Box width="92%" paddingLeft="xs">
@@ -264,7 +353,7 @@ async function draw(
         >
           <Box flexShrink={1} minWidth={0}>
             {isOpen ? whole : (
-              <Text dimColor size="footnote" dir={dir} wrap="truncate-end">{text.replace(/\s+/g, ' ')}</Text>
+              <Text dimColor size="footnote" dir={dir} wrap="truncate-end">{line.replace(/\s+/g, ' ')}</Text>
             )}
           </Box>
           <Box flexShrink={0}>
@@ -305,10 +394,10 @@ export const register: Register = (on, options) => {
     const saved = await $.store.get('language')
     const to = typeof saved === 'string' && saved !== '' ? saved : wanted || pcLanguage()
     await update($, language, () => to)
-    // A reload cuts translations under way: let the person try those again
-    await update($, thoughts, list =>
-      list.map(t => (t.status === 'pending' ? { ...t, status: 'failed' as const } : t)),
-    )
+    await update($, live, () => [])
+    await restore($)
+    // A reload cuts translations under way: send those again
+    if (await read($, isOn)) for (const t of (await read($, thoughts)).slice(-RECENT)) later($, t)
     // The pane stays shut until asked for: the chat carries the translations
     $.clock.after(1, () => loadWords($, to))
     return next(e)
@@ -316,7 +405,16 @@ export const register: Register = (on, options) => {
 
   on('session.attach', async ($, e, next) => {
     if ((await read($, words)) === null) $.clock.after(1, async () => loadWords($, await read($, language)))
-    return next(e)
+    const done = await next(e)
+    $.clock.after(1, () => unpark($))
+    return done
+  })
+
+  // Another conversation taken up in the same process (/resume)
+  on('session.load', async ($, e, next) => {
+    const done = await next(e)
+    $.clock.after(1, () => restore($))
+    return done
   })
 
   on('command.run', { command: 'thinking-translation' }, async ($, e) => {
@@ -338,12 +436,14 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.step', async function* ($, e, next) {
-    // Not for subagents, nor for runs that draw nowhere (claude -p)
-    if (e.agentId !== undefined || (await $.session.surfaces()).length === 0) return yield* next(e)
+    // Not for subagents. Where nothing draws (claude -p) thoughts are parked, and none is sent
+    if (e.agentId !== undefined) return yield* next(e)
     await sync($)
     if (!(await read($, isOn))) return yield* next(e)
     const chosen = await $.store.get('language')
     if (typeof chosen === 'string' && chosen !== '' && chosen !== (await read($, language))) await useLanguage($, chosen)
+    await restore($)
+    await unpark($)
 
     const stream = next(e)
     const mine: string[] = []
@@ -359,6 +459,7 @@ export const register: Register = (on, options) => {
       const t = make(await read($, language), `${e.turnId}-${e.index}-${mine.length}`, source)
       mine.push(t.id)
       unlinked.push(t.id)
+      await update($, live, () => unlinked)
       await add($, t)
     }
 
@@ -368,6 +469,8 @@ export const register: Register = (on, options) => {
       unlinked = []
       if (ids.length === 0) return
       await update($, thoughts, list => list.map(t => (ids.includes(t.id) ? { ...t, ...to } : t)))
+      await update($, live, () => [])
+      saveSoon($)
     }
     const linkReply = async () => {
       const before = reply.trim().slice(0, HEAD)
@@ -375,35 +478,56 @@ export const register: Register = (on, options) => {
       if (before !== '') await link({ before })
     }
 
-    for await (const chunk of stream) {
-      yield chunk
-      if (chunk.kind === 'thinking') {
-        if (chunk.index !== block) {
-          await linkReply()
-          await flush()
+    try {
+      for await (const chunk of stream) {
+        yield chunk
+        if (chunk.kind === 'thinking') {
+          if (chunk.index !== block) {
+            await linkReply()
+            await flush()
+          }
+          block = chunk.index
+          buffer += chunk.text
+          const cut = buffer.lastIndexOf('\n\n')
+          // The first paragraph goes at once, so a translation is there early
+          if (cut > (mine.length === 0 ? 0 : FLUSH)) {
+            const rest = buffer.slice(cut)
+            buffer = buffer.slice(0, cut)
+            await flush()
+            buffer = rest
+          }
+          continue
         }
-        block = chunk.index
-        buffer += chunk.text
-        const cut = buffer.lastIndexOf('\n\n')
-        if (cut > FLUSH) {
-          const rest = buffer.slice(cut)
-          buffer = buffer.slice(0, cut)
-          await flush()
-          buffer = rest
+        if (chunk.kind === 'text' || chunk.kind === 'tool' || chunk.kind === 'stop') await flush()
+        if (chunk.kind === 'text' && unlinked.length > 0) {
+          reply += chunk.text
+          if (reply.trim().length >= HEAD) await linkReply()
         }
-        continue
+        if (chunk.kind === 'tool' || chunk.kind === 'stop') await linkReply()
+        if (chunk.kind === 'tool') await link({ toolId: chunk.id })
       }
-      if (chunk.kind === 'text' || chunk.kind === 'tool' || chunk.kind === 'stop') await flush()
-      if (chunk.kind === 'text' && unlinked.length > 0) {
-        reply += chunk.text
-        if (reply.trim().length >= HEAD) await linkReply()
-      }
-      if (chunk.kind === 'tool' || chunk.kind === 'stop') await linkReply()
-      if (chunk.kind === 'tool') await link({ toolId: chunk.id })
+      await flush()
+      await linkReply()
+    } finally {
+      await update($, live, () => [])
     }
-    await flush()
-    await linkReply()
     return await stream.result
+  })
+
+  // A long thought has no row after it yet: its translation runs over the working line
+  on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
+    const row = await next(e)
+    const ids = await read($, live)
+    if (ids.length === 0) return row
+    const note = await draw($, e.surface, $.ui.resolve(e), t => ids.includes(t.id), { isLive: true })
+    if (note === null) return row
+    const { Box } = $.ui.resolve(e)
+    return (
+      <Box flexDirection="column" gap={1}>
+        {note}
+        {row}
+      </Box>
+    )
   })
 
   // The tool row that follows a thought carries its translation
@@ -426,7 +550,7 @@ export const register: Register = (on, options) => {
     if (e.props.isExpanded) return row
     const ids = e.props.calls.map(c => c.tool_use_id)
     const isHere = (t: Thought) => t.toolId !== undefined && ids.includes(t.toolId)
-    const note = await draw($, e.surface, $.ui.resolve(e), isHere, IN_GROUP)
+    const note = await draw($, e.surface, $.ui.resolve(e), isHere, { most: IN_GROUP })
     if (note === null) return row
     const { Box } = $.ui.resolve(e)
     return (
@@ -530,7 +654,7 @@ export const register: Register = (on, options) => {
                 />
               </Box>
             )}
-            {(t.status === 'failed' || (isShown && t.status !== 'same')) && (
+            {t.source !== '' && (t.status === 'failed' || (isShown && t.status !== 'same')) && (
               <Text dimColor>{t.source}</Text>
             )}
           </Box>

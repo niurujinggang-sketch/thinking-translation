@@ -5,6 +5,7 @@ Shows Claude's thinking in your language, in Claude Code (desktop app and termin
 [日本語の説明](#日本語)
 
 - The translation appears right below the thinking (over the reply text or tool row that follows), folded to one line. Click the line to open it.
+- During a long thought, the part so far is shown at the bottom, over the working line.
 - It starts in your computer's language. To change it, type `/thinking-translation French`, or `/thinking-translation` alone to open a side pane with the language list and all the translations. 41 languages are listed, and any other can be typed by name.
 - `/tt` turns it off, and on again. `/tt open` always shows translations whole, `/tt fold` folds them again. In the desktop app the right-click menu has both too. While it is off, nothing is translated and no usage is spent.
 - The original thinking stays where it is.
@@ -43,7 +44,8 @@ Then start a new session, or type `/reload-plugins` in an open one.
 
 - Translation uses Claude Haiku through your own Claude Code sign-in and counts toward your usage. The thinking text is sent there and nowhere else.
 - It does nothing in runs without a screen (`claude -p`) or for subagents.
-- Over a folded run of tool calls, the latest three are shown; the pane has them all.
+- With `/tt open`, a folded run of tool calls shows its latest three thoughts; the pane has them all.
+- Translations are stored on your computer, in Claude Code's own plugin data, so they are still there after a restart: up to 300 per session, for the last 12 sessions.
 - Quality varies with the language.
 
 This is an unofficial tool, not made or endorsed by Anthropic. MIT license.
@@ -53,6 +55,7 @@ This is an unofficial tool, not made or endorsed by Anthropic. MIT license.
 Claude Code（デスクトップアプリ・ターミナル）で、Claude の思考（thinking）を好きな言語に訳して表示します。
 
 - 思考のすぐ下（次に来る返答文かツールの行の上）に訳が1行に畳まれて出ます。クリックすると全文が開きます。
+- 長く考えている間は、そこまでの訳がいちばん下（動作中の行の上）に出ます。
 - 最初はパソコンの言語で出ます。`/thinking-translation フランス語` のように入力すると変わります。`/thinking-translation` だけだと、言語の一覧とこれまでの訳を見られるパネルが横に開きます。一覧は41言語で、無い言語も名前を入力すれば使えます。
 - `/tt` と入力するたびに、オフとオンが切り替わります。`/tt open` で全文を出したままにし、`/tt fold` で畳んだ表示に戻します。デスクトップアプリでは右クリックのメニューからも切り替えられます。オフの間は翻訳せず、利用枠も使いません。
 - 元の思考の文章はそのまま残ります。
@@ -91,7 +94,8 @@ claude plugin install thinking-translation@thinking-translation
 
 - 翻訳には、使う人自身の Claude Code のログインで Claude Haiku を使い、その人の利用枠を消費します。思考の文章の送り先はそこだけです。
 - 画面の無い実行（`claude -p`）とサブエージェントでは動きません。
-- ツールの行がまとめて表示されているところでは、新しい3件だけ出ます。全部はパネルで見られます。
+- `/tt open` のときは、ツールの行がまとめて表示されているところに、新しい思考3件分だけ出ます。全部はパネルで見られます。
+- 訳は自分のパソコンの中（Claude Code のプラグイン用の保存先）に残るので、開き直しても消えません。1セッション300件まで、最近の12セッション分です。
 - 訳の質は言語によって変わります。
 
 非公式のツールで、Anthropic が作成・承認したものではありません。MIT ライセンスです。

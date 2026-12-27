@@ -1,5 +1,6 @@
 export type Thought = {
   id: string
+  /** Empty on one brought back from the store */
   source: string
   text: string
   /** same: it was written in the reader's language already */
@@ -41,6 +42,8 @@ declare module 'claude-code' {
       isFolded: Shaped<boolean>
       /** With folding on, the translations the person has opened */
       opened: Shaped<string[]>
+      /** Thoughts shown over the working line, until the row after them is there */
+      live: Shaped<string[]>
       language: Shaped<string>
       words: Shaped<Words | null>
     }

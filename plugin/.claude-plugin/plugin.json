@@ -1,6 +1,6 @@
 {
   "name": "thinking-translation",
-  "version": "1.2.2",
+  "version": "1.3.0",
   "description": "Shows Claude's thinking in your language, right below the thinking",
   "types": "./types/index.d.ts",
   "userConfig": {

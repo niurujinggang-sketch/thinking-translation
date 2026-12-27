@@ -28,15 +28,27 @@ const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 
 const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unknown[]; reply?: string; steps?: (n: number) => unknown[]; store?: Record<string, unknown> } = {}) => {
   const clock = mock.clock(on)
   // Unfolded unless the test says otherwise, so the text is there to read
-  mock.store(on, o.store ?? { isFolded: false })
+  const store = new Map<string, any>(Object.entries(o.store ?? { isFolded: false }))
+  on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
+  on('store.set', (_: any, e: any) => {
+    store.set(e.key, JSON.parse(JSON.stringify(e.value)))
+    return { value: undefined }
+  })
+  on('store.delete', (_: any, e: any) => {
+    store.delete(e.key)
+    return { value: undefined }
+  })
+  on('store.keys', () => ({ value: [...store.keys()] }))
+  on('session.id', () => ({ value: 's1' }))
+  on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
   const sent: string[] = []
-  const state = { isDown: false, opened: 0 }
+  const state = { isDown: false, opened: 0, surfaces: o.surfaces ?? ['desktop'] }
   on('command.register', () => ({ value: { command: 'thinking-translation' } }))
   on('ui.open', () => {
     state.opened++
     return { value: { isPlaced: true } }
   })
-  on('session.surfaces', () => ({ value: o.surfaces ?? ['desktop'] }))
+  on('session.surfaces', () => ({ value: state.surfaces }))
   on('session.messages', () => ({ value: o.messages ?? [] }))
   on('session.start', (_: any, e: any) => ({ cwd: e.cwd }))
   on('model.complete', (_: any, e: any) => {
@@ -89,7 +101,7 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
     while (!one.done) one = await stream.next()
     await clock.advance(10)
   }
-  return { clock, sent, state, step, run }
+  return { clock, sent, state, store, step, run }
 }
 
 test('translates into the chosen language, and again with new labels when it changes', { options: { language: 'ja' } }, async ($, on) => {
@@ -121,13 +133,17 @@ test('translates into the chosen language, and again with new labels when it cha
 })
 
 test('asks no model where nothing draws', { options: { language: 'ja' } }, async ($, on) => {
-  const { sent, step } = await setup($, on, { surfaces: [] })
+  const { sent, step, state, clock } = await setup($, on, { surfaces: [] })
   await step()
   expect(sent.length).toBe(0)
-  // a surface that attaches later still gets the right labels
-  const ui = await $.ui.mount(PANE)
-  expect(await ui.find({ type: 'Text', text: /思考はまだありません/ })).toBeDefined()
-  await ui.unmount()
+  // the app attached late: the first thought is translated then
+  state.surfaces = ['desktop']
+  await $.session.attach({ surface: 'desktop', clientId: 'c' } as any)
+  await clock.advance(20)
+  expect(sent.length).toBe(1)
+  const row = await $.ui.mount(ROW)
+  expect(await row.find({ type: 'Text', text: /\[ja\] Checking/ })).toBeDefined()
+  await row.unmount()
 })
 
 test('leaves a thought already in the language as it is', { options: { language: 'en' } }, async ($, on) => {
@@ -155,6 +171,10 @@ test('a failure can be tried again, and a very long thought goes in parts', { op
   const ui = await $.ui.mount(PANE)
   await ui.press({ key: 'past' })
   await clock.advance(10)
+  // sent again by itself first, twice
+  expect((await ui.findAll({ type: 'Text', text: /訳せませんでした/ })).length).toBe(0)
+  await clock.advance(2100)
+  await clock.advance(10100)
   const failed = (await ui.findAll({ type: 'Text', text: /訳せませんでした/ })).length
   expect(failed > 10).toBe(true)
   state.isDown = false
@@ -331,11 +351,71 @@ test('folds and opens on every surface, a paragraph to a line', japanese, async 
   await run(1)
   for (const surface of ['terminal', 'desktop', 'vscode', 'mobile'] as const) {
     const group = await $.ui.mount({ ...GROUP, surface })
-    expect(await group.find({ type: 'Text', text: /^\[ja\] one two/ })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: /^\[ja\] one \[ja\] two/ })).toBeDefined()
     await group.press({ key: 'fold-run1-0-0' })
     expect(await group.find({ type: 'Text', text: /^\[ja\] one$/ })).toBeDefined()
-    expect(await group.find({ type: 'Text', text: /^two/ })).toBeDefined()
+    expect(await group.find({ type: 'Text', text: /^\[ja\] two/ })).toBeDefined()
     await group.press({ key: 'fold-run1-0-0' })
     await group.unmount()
   }
+})
+
+const SPINNER = {
+  plugin: 'thinking-translation',
+  surface: 'desktop',
+  component: 'Spinner',
+  requestId: 'main',
+  props: { word: 'Working', message: null, suffix: '…', mode: 'thinking' },
+} as const
+
+test('a long thought is shown while it still runs, then moves to its row', japanese, async ($, on) => {
+  const long = (n: string) => `${n} ${'word '.repeat(70)}\n\n`
+  const { clock } = await setup($, on, { steps: () => [thinks(0, long('one')), thinks(0, long('two')), thinks(0, 'three'), calls(1, 'toolu_1')], store: {} })
+  const spinner = await $.ui.mount(SPINNER)
+  const stream = $.turn.step({ turnId: 'live', index: 0, model: 'opus', messageCount: 1 })
+  await stream.next()
+  await stream.next()
+  await clock.advance(10)
+  expect(await spinner.find({ type: 'Text', text: /^\[ja\] one/ })).toBeDefined()
+  await stream.next()
+  await clock.advance(10)
+  // the line follows the newest part; opened, it holds all
+  expect(await spinner.find({ type: 'Text', text: /^\[ja\] two/ })).toBeDefined()
+  await spinner.press({ key: 'fold-live-0-0' })
+  expect(await spinner.find({ type: 'Text', text: /^\[ja\] one/ })).toBeDefined()
+  let one = await stream.next()
+  while (!one.done) one = await stream.next()
+  await clock.advance(10)
+  expect(await spinner.find({ type: 'Text', text: /\[ja\]/ })).toBeUndefined()
+  const row = await $.ui.mount(ROW)
+  expect(await row.find({ type: 'Text', text: /^\[ja\] three/ })).toBeDefined()
+  await row.unmount()
+  await spinner.unmount()
+})
+
+test('a translation is stored, and shown again after a restart', japanese, async ($, on) => {
+  const kept = { id: 'old', source: '', text: '前の訳', status: 'done', toolId: 'toolu_1' }
+  const { run, clock, store } = await setup($, on, { steps: () => [thinks(0, 'new idea'), calls(1, 'toolu_2')], store: { 'log:s1': [kept, 'broken'] } })
+  const row = await $.ui.mount(ROW)
+  expect(await row.find({ type: 'Text', text: /^前の訳/ })).toBeDefined()
+  await row.unmount()
+  await run(1)
+  await clock.advance(3100)
+  const log = store.get('log:s1')
+  expect(log.map((t: any) => t.text).join()).toBe('前の訳,[ja] new idea')
+  expect(log.every((t: any) => t.source === '')).toBe(true)
+})
+
+test('keeps more than a long session needs, and drops the oldest sessions stored', japanese, async ($, on) => {
+  const logs = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`log:x${i}`, []]))
+  const { run, clock, store } = await setup($, on, { steps: n => [thinks(0, `idea ${n}`), calls(1, `toolu_${n}`)], store: logs })
+  for (let n = 1; n <= 200; n++) await run(n)
+  await clock.advance(3100)
+  const row = await $.ui.mount(ROW)
+  expect(await row.find({ type: 'Text', text: /\[ja\] idea 1$/ })).toBeDefined()
+  await row.unmount()
+  const left = [...store.keys()].filter(k => k.startsWith('log:'))
+  expect(left.length).toBe(12)
+  expect(left[0]).toBe('log:x3')
+  expect(left[11]).toBe('log:s1')
 })
