@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { EN, LANGUAGES, normalize } from './languages'
+import { EN, LANGUAGES, isAstray, normalize } from './languages'
 
 const PANE = {
   plugin: 'thinking-translation',
@@ -42,7 +42,7 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
   on('session.id', () => ({ value: 's1' }))
   on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
   const sent: string[] = []
-  const state = { isDown: false, opened: 0, surfaces: o.surfaces ?? ['desktop'] }
+  const state = { astray: 0, isDown: false, opened: 0, surfaces: o.surfaces ?? ['desktop'] }
   on('command.register', () => ({ value: { command: 'thinking-translation' } }))
   on('ui.open', () => {
     state.opened++
@@ -59,7 +59,11 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
       return { value: { isAnswered: true, text, usage } }
     }
     sent.push(e.prompt)
-    const text = e.prompt.includes('Déjà') ? '[[SAME]]' : `[${to}] ${e.prompt.slice(7, 60)}`
+    if (state.astray-- > 0) return { value: { isAnswered: true, text: '我是要建立一個測試資料夾，並在其中放置設定，以開啟思考摘要。我正在考慮。', usage } }
+    const source = e.prompt.slice(7, e.prompt.indexOf('\n</text>')).slice(0, 53)
+    // A long one ends in the language's own letters, as a translation would
+    const end = source.length < 15 ? '' : to === 'ja' ? ' です' : to === 'ko' ? ' 입니다' : ''
+    const text = e.prompt.includes('Déjà') ? '[[SAME]]' : `[${to}] ${source}${end}`
     return { value: { isAnswered: true, text, usage } }
   })
   let count = 0
@@ -418,4 +422,27 @@ test('keeps more than a long session needs, and drops the oldest sessions stored
   expect(left.length).toBe(12)
   expect(left[0]).toBe('log:x3')
   expect(left[11]).toBe('log:s1')
+})
+
+test('asks again when the answer is in another language', japanese, async ($, on) => {
+  const { run, state, sent, clock } = await setup($, on, { steps: () => [thinks(0, 'an idea'), calls(1, 'toolu_1')] })
+  state.astray = 1
+  await run(1)
+  const row = await $.ui.mount(ROW)
+  expect(await row.find({ type: 'Text', text: /我是/ })).toBeUndefined()
+  await clock.advance(2100)
+  expect(sent.length).toBe(2)
+  expect(await row.find({ type: 'Text', text: /\[ja\] an idea/ })).toBeDefined()
+  await row.unmount()
+})
+
+test('tells another language by its letters, and lets names and code be', async () => {
+  const zh = '我是要建立一個測試資料夾，並在其中放置設定，以開啟思考摘要。我正在考慮。'
+  const ja = '試験用のフォルダーを作り、そこだけで設定をオンにすることを考えている。'
+  const fr = 'Je prépare un dossier de test et je vérifie le réglage avant de continuer.'
+  const all: [string, string, boolean][] = [
+    ['ja', zh, true], ['ja', fr, true], ['ja', ja, false], ['ja', 'npm run build', false],
+    ['zh', ja, true], ['zh', zh, false], ['zh-TW', zh, false], ['ko', zh, true], ['fr', zh, true], ['fr', fr, false], ['Esperanto', fr, false],
+  ]
+  for (const [to, text, isWrong] of all) expect(`${to} ${isAstray(to, text)}`).toBe(`${to} ${isWrong}`)
 })

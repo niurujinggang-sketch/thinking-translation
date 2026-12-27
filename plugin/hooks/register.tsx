@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { ElementTable, EngineInterface, Register, RenderSurface } from 'claude-code'
 
 import type { Thought, Words } from '../types'
-import { EN, JA, LANGUAGES, isRtl, isSurely, nameOf, normalize } from './languages'
+import { EN, JA, LANGUAGES, isAstray, isRtl, isSurely, nameOf, normalize } from './languages'
 
 const PANE = 'thinking-translation'
 const KEEP = 300 // thoughts kept per session
@@ -86,11 +86,13 @@ async function translate($: EngineInterface, id: string, source: string, tries =
     const reply = await $.model.complete({
       model: 'haiku',
       system: system(to),
-      prompt: `<text>\n${source}\n</text>`,
+      prompt: `<text>\n${source}\n</text>\n\nWrite the translation in ${nameOf(to)} (${to}), in no other language.`,
       maxTokens: 8000,
       timeoutMs: 60000,
     })
     if (reply.isAnswered) text = reply.text.replace(/<\/?text>/g, '').trim()
+    // Now and then it answers in another language (Chinese for Japanese): ask again
+    if (!text.includes(SAME) && isAstray(to, text)) text = ''
   } catch {
     // shown as failed below, with a button to try again
   }
@@ -396,7 +398,10 @@ export const register: Register = (on, options) => {
     await update($, language, () => to)
     await update($, live, () => [])
     await restore($)
-    // A reload cuts translations under way: send those again
+    // A reload cuts translations under way: send those again, and any in another language
+    await update($, thoughts, list =>
+      list.map(t => (t.status === 'done' && t.source !== '' && isAstray(to, t.text) ? { ...t, text: '', status: 'pending' as const } : t)),
+    )
     if (await read($, isOn)) for (const t of (await read($, thoughts)).slice(-RECENT)) later($, t)
     // The pane stays shut until asked for: the chat carries the translations
     $.clock.after(1, () => loadWords($, to))

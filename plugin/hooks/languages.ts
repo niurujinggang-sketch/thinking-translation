@@ -55,6 +55,33 @@ export const isSurely = (language: string, text: string) => {
   return false
 }
 
+const SCRIPTS: Record<string, RegExp> = {
+  ja: /[\u3040-\u30ff]/,
+  zh: /\p{Script=Han}/u,
+  'zh-TW': /\p{Script=Han}/u,
+  ko: /\p{Script=Hangul}/u,
+  ru: /\p{Script=Cyrillic}/u,
+  uk: /\p{Script=Cyrillic}/u,
+  bg: /\p{Script=Cyrillic}/u,
+  ar: /\p{Script=Arabic}/u,
+  fa: /\p{Script=Arabic}/u,
+  ur: /\p{Script=Arabic}/u,
+  he: /\p{Script=Hebrew}/u,
+  el: /\p{Script=Greek}/u,
+  hi: /\p{Script=Devanagari}/u,
+  th: /\p{Script=Thai}/u,
+}
+
+/** Whether a translation came back in some other language, as far as its letters tell */
+export const isAstray = (language: string, text: string) => {
+  // A few words may be names and code alone
+  if ((text.match(/\p{L}/gu) ?? []).length < 20) return false
+  if (language.startsWith('zh') && share(text, /[\u3040-\u30ff]/g) > 0.1) return true
+  const script = SCRIPTS[language]
+  if (script !== undefined) return !script.test(text)
+  return /^\p{Script=Latin}/u.test(LANGUAGES[language] ?? '') && share(text, /[\p{Script=Han}\u3040-\u30ff\p{Script=Hangul}]/gu) > 0.3
+}
+
 export const EN: Words = {
   title: 'Thinking',
   newest: 'Newest first',
