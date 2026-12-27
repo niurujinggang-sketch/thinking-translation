@@ -324,11 +324,11 @@ async function draw(
   const shown = folded || o.most === undefined ? places : places.slice(-o.most)
   const more = places.length > shown.length ? `(+${places.length - shown.length})\n\n` : ''
   const text = more + list.filter(t => shown.includes(t.toolId)).map(t => t.text).join('\n\n')
-  // Sizes follow the app's own thinking row right above: smaller once opened than folded
+  // The size of a reply's text, folded or opened: the step below is hard to read in Japanese
   const whole = (
     <Box flexDirection="column" gap="sm">
       {text.split(/\n{2,}/).map(part => (
-        <Text dimColor size="footnote" dir={dir}>{part}</Text>
+        <Text dimColor dir={dir}>{part}</Text>
       ))}
     </Box>
   )
