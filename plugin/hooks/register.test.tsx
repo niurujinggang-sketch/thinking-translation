@@ -22,6 +22,8 @@ const ROW = {
   requestId: 'toolu_1',
   props: { tool_use_id: 'toolu_1', tool: 'Bash', input: {}, isRunning: false, isErrored: false, isInterrupted: false },
 } as const
+// Chinese for Japanese, with a Japanese folder name in it, as Haiku once answered
+const WRONG = '我是要建立一個測試資料夾，並在其中放置設定，以開啟思考摘要。Desktop\\資料\\各種ツール\\思考表示テスト 看起來是使用者能輕鬆開啟的位置。'
 const usage = { input_tokens: 1, output_tokens: 1, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 }
 
 // Answers "[language] source" in place of a translation
@@ -31,6 +33,7 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
   const store = new Map<string, any>(Object.entries(o.store ?? { isFolded: false }))
   on('store.get', (_: any, e: any) => ({ value: store.get(e.key) }))
   on('store.set', (_: any, e: any) => {
+    if (e.key.startsWith('log:') && state.refused-- > 0) throw new Error('Lock file is already being held')
     store.set(e.key, JSON.parse(JSON.stringify(e.value)))
     return { value: undefined }
   })
@@ -42,7 +45,7 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
   on('session.id', () => ({ value: 's1' }))
   on('session.attach', (_: any, e: any) => ({ clientId: e.clientId }))
   const sent: string[] = []
-  const state = { astray: 0, isDown: false, opened: 0, surfaces: o.surfaces ?? ['desktop'] }
+  const state = { astray: 0, refused: 0, isDown: false, opened: 0, surfaces: o.surfaces ?? ['desktop'] }
   on('command.register', () => ({ value: { command: 'thinking-translation' } }))
   on('ui.open', () => {
     state.opened++
@@ -59,10 +62,10 @@ const setup = async ($: any, on: any, o: { surfaces?: string[]; messages?: unkno
       return { value: { isAnswered: true, text, usage } }
     }
     sent.push(e.prompt)
-    if (state.astray-- > 0) return { value: { isAnswered: true, text: '我是要建立一個測試資料夾，並在其中放置設定，以開啟思考摘要。我正在考慮。', usage } }
+    if (state.astray-- > 0) return { value: { isAnswered: true, text: WRONG, usage } }
     const source = e.prompt.slice(7, e.prompt.indexOf('\n</text>')).slice(0, 53)
     // A long one ends in the language's own letters, as a translation would
-    const end = source.length < 15 ? '' : to === 'ja' ? ' です' : to === 'ko' ? ' 입니다' : ''
+    const end = source.length < 15 ? '' : to === 'ja' ? ' という内容を確認している' : to === 'ko' ? ' 라는 내용을 확인하고 있다' : ''
     const text = e.prompt.includes('Déjà') ? '[[SAME]]' : `[${to}] ${source}${end}`
     return { value: { isAnswered: true, text, usage } }
   })
@@ -411,7 +414,7 @@ test('a translation is stored, and shown again after a restart', japanese, async
 })
 
 test('keeps more than a long session needs, and drops the oldest sessions stored', japanese, async ($, on) => {
-  const logs = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [`log:x${i}`, []]))
+  const logs = Object.fromEntries(Array.from({ length: 22 }, (_, i) => [`log:x${i}`, []]))
   const { run, clock, store } = await setup($, on, { steps: n => [thinks(0, `idea ${n}`), calls(1, `toolu_${n}`)], store: logs })
   for (let n = 1; n <= 200; n++) await run(n)
   await clock.advance(3100)
@@ -419,30 +422,60 @@ test('keeps more than a long session needs, and drops the oldest sessions stored
   expect(await row.find({ type: 'Text', text: /\[ja\] idea 1$/ })).toBeDefined()
   await row.unmount()
   const left = [...store.keys()].filter(k => k.startsWith('log:'))
-  expect(left.length).toBe(12)
+  expect(left.length).toBe(20)
   expect(left[0]).toBe('log:x3')
-  expect(left[11]).toBe('log:s1')
+  expect(left[19]).toBe('log:s1')
 })
 
-test('asks again when the answer is in another language', japanese, async ($, on) => {
+test('asks again when the answer is in another language, twice at most', japanese, async ($, on) => {
   const { run, state, sent, clock } = await setup($, on, { steps: () => [thinks(0, 'an idea'), calls(1, 'toolu_1')] })
+  const row = await $.ui.mount(ROW)
   state.astray = 1
   await run(1)
-  const row = await $.ui.mount(ROW)
   expect(await row.find({ type: 'Text', text: /我是/ })).toBeUndefined()
   await clock.advance(2100)
   expect(sent.length).toBe(2)
   expect(await row.find({ type: 'Text', text: /\[ja\] an idea/ })).toBeDefined()
+
+  // The letters may mislead: the last answer is shown, not dropped
+  state.astray = 3
+  await run(2)
+  await clock.advance(2100)
+  await clock.advance(10100)
+  expect(sent.length).toBe(5)
+  expect(await row.find({ type: 'Text', text: /我是/ })).toBeDefined()
+
+  // A reload asks once more
+  await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
+  await clock.advance(10)
+  expect(sent.length).toBe(6)
+  expect(await row.find({ type: 'Text', text: /我是/ })).toBeUndefined()
   await row.unmount()
+})
+
+test('stores again when another session held the store', japanese, async ($, on) => {
+  const { run, state, store, clock } = await setup($, on, { steps: () => [thinks(0, 'an idea'), calls(1, 'toolu_1')] })
+  state.refused = 2
+  await run(1)
+  await clock.advance(3100)
+  expect(store.has('log:s1')).toBe(false)
+  await clock.advance(3100)
+  expect(store.has('log:s1')).toBe(false)
+  await clock.advance(3100)
+  expect(store.get('log:s1').length).toBe(1)
 })
 
 test('tells another language by its letters, and lets names and code be', async () => {
   const zh = '我是要建立一個測試資料夾，並在其中放置設定，以開啟思考摘要。我正在考慮。'
   const ja = '試験用のフォルダーを作り、そこだけで設定をオンにすることを考えている。'
   const fr = 'Je prépare un dossier de test et je vérifie le réglage avant de continuer.'
+  const path = ' Desktop\\資料\\各種ツール\\思考表示テスト'
   const all: [string, string, boolean][] = [
-    ['ja', zh, true], ['ja', fr, true], ['ja', ja, false], ['ja', 'npm run build', false],
-    ['zh', ja, true], ['zh', zh, false], ['zh-TW', zh, false], ['ko', zh, true], ['fr', zh, true], ['fr', fr, false], ['Esperanto', fr, false],
+    ['ja', zh, true], ['ja', WRONG, true], ['ja', fr, true], ['ja', fr + fr + path, true],
+    ['ja', ja, false], ['ja', 'npm run build', false], ['ja', 'showThinkingSummaries と permissionMode を settings.json で確認している。', false],
+    ['zh', ja, true], ['zh', zh, false], ['zh-TW', WRONG, false],
+    ['ko', zh, true], ['ru', WRONG, true], ['th', fr, true],
+    ['fr', zh, true], ['fr', fr + path, false], ['Esperanto', fr, false], ['Esperanto', zh, false],
   ]
-  for (const [to, text, isWrong] of all) expect(`${to} ${isAstray(to, text)}`).toBe(`${to} ${isWrong}`)
+  for (const [to, text, isWrong] of all) expect(`${to} ${text} ${isAstray(to, text)}`).toBe(`${to} ${text} ${isWrong}`)
 })

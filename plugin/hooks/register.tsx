@@ -6,8 +6,8 @@ import { EN, JA, LANGUAGES, isAstray, isRtl, isSurely, nameOf, normalize } from 
 
 const PANE = 'thinking-translation'
 const KEEP = 300 // thoughts kept per session
-const SESSIONS = 12 // sessions whose translations are stored, to show again after a restart
-const STORED = 200_000 // characters stored per session, so all of them fit the store
+const SESSIONS = 20 // sessions whose translations are stored, to show again after a restart
+const STORED = 180_000 // characters stored per session, so all of them fit the store's 4 MiB
 const RETRIES = [2_000, 10_000] // waits before a failed translation is sent again
 const FLUSH = 300 // a long thought is translated in parts, cut at a paragraph past this length
 const RECENT = 10 // how many to go back over, and to redo when the language changes
@@ -47,6 +47,7 @@ const live = atom({ plugin: 'thinking-translation', key: 'live' } as const, [], 
 const parked = new Set<string>()
 let restored = ''
 let isSaving = false
+let misses = 0
 
 const system = (to: string) =>
   [
@@ -91,8 +92,8 @@ async function translate($: EngineInterface, id: string, source: string, tries =
       timeoutMs: 60000,
     })
     if (reply.isAnswered) text = reply.text.replace(/<\/?text>/g, '').trim()
-    // Now and then it answers in another language (Chinese for Japanese): ask again
-    if (!text.includes(SAME) && isAstray(to, text)) text = ''
+    // Now and then it answers in another language (Chinese for Japanese): ask again, but take the last answer as it is
+    if (tries < RETRIES.length && !text.includes(SAME) && isAstray(to, text)) text = ''
   } catch {
     // shown as failed below, with a button to try again
   }
@@ -128,7 +129,7 @@ const saveSoon = ($: EngineInterface) => {
 
 async function save($: EngineInterface) {
   try {
-    const key = `log:${await $.session.id()}`
+    const mine = `log:${await $.session.id()}`
     const kept: Thought[] = []
     let size = 0
     for (const t of [...(await read($, thoughts))].reverse()) {
@@ -138,12 +139,16 @@ async function save($: EngineInterface) {
       kept.unshift({ ...t, source: '' }) // the original is in the transcript already
     }
     if (kept.length === 0) return
-    const logs = (await $.store.keys()).filter(k => k.startsWith('log:') && k !== key)
-    for (const old of logs.slice(0, Math.max(0, logs.length - SESSIONS + 1))) await $.store.delete(old)
-    await $.store.delete(key) // set again last, so the oldest used goes first
-    await $.store.set(key, kept)
+    const logs = (await $.store.keys()).filter(k => k.startsWith('log:'))
+    const others = logs.filter(k => k !== mine)
+    for (const old of others.slice(0, Math.max(0, others.length - SESSIONS + 1))) await $.store.delete(old)
+    // Put last, so the oldest used goes first
+    if (logs[logs.length - 1] !== mine) await $.store.delete(mine)
+    await $.store.set(mine, kept)
+    misses = 0
   } catch {
-    // shown for this run all the same
+    // Refused while another session writes: again in a moment. Shown for this run all the same
+    if (++misses <= 3) saveSoon($)
   }
 }
 
@@ -398,11 +403,14 @@ export const register: Register = (on, options) => {
     await update($, language, () => to)
     await update($, live, () => [])
     await restore($)
-    // A reload cuts translations under way: send those again, and any in another language
-    await update($, thoughts, list =>
-      list.map(t => (t.status === 'done' && t.source !== '' && isAstray(to, t.text) ? { ...t, text: '', status: 'pending' as const } : t)),
-    )
-    if (await read($, isOn)) for (const t of (await read($, thoughts)).slice(-RECENT)) later($, t)
+    // A reload cuts translations under way: send those again, and recent ones in another language
+    if (await read($, isOn)) {
+      const isWrong = (t: Thought) => t.status === 'done' && t.source !== '' && isAstray(to, t.text)
+      await update($, thoughts, list =>
+        list.map((t, i) => (i >= list.length - RECENT && isWrong(t) ? { ...t, text: '', status: 'pending' as const } : t)),
+      )
+      for (const t of (await read($, thoughts)).slice(-RECENT)) later($, t)
+    }
     // The pane stays shut until asked for: the chat carries the translations
     $.clock.after(1, () => loadWords($, to))
     return next(e)

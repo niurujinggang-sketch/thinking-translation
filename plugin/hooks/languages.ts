@@ -55,31 +55,43 @@ export const isSurely = (language: string, text: string) => {
   return false
 }
 
+// The letters of the listed languages that do not use Latin ones
 const SCRIPTS: Record<string, RegExp> = {
-  ja: /[\u3040-\u30ff]/,
-  zh: /\p{Script=Han}/u,
-  'zh-TW': /\p{Script=Han}/u,
-  ko: /\p{Script=Hangul}/u,
-  ru: /\p{Script=Cyrillic}/u,
-  uk: /\p{Script=Cyrillic}/u,
-  bg: /\p{Script=Cyrillic}/u,
-  ar: /\p{Script=Arabic}/u,
-  fa: /\p{Script=Arabic}/u,
-  ur: /\p{Script=Arabic}/u,
-  he: /\p{Script=Hebrew}/u,
-  el: /\p{Script=Greek}/u,
-  hi: /\p{Script=Devanagari}/u,
-  th: /\p{Script=Thai}/u,
+  ja: /[\u3040-\u30ff]/g,
+  zh: /\p{Script=Han}/gu,
+  'zh-TW': /\p{Script=Han}/gu,
+  ko: /\p{Script=Hangul}/gu,
+  ru: /\p{Script=Cyrillic}/gu,
+  uk: /\p{Script=Cyrillic}/gu,
+  mn: /\p{Script=Cyrillic}/gu,
+  ar: /\p{Script=Arabic}/gu,
+  fa: /\p{Script=Arabic}/gu,
+  ur: /\p{Script=Arabic}/gu,
+  he: /\p{Script=Hebrew}/gu,
+  el: /\p{Script=Greek}/gu,
+  hi: /\p{Script=Devanagari}/gu,
+  ne: /\p{Script=Devanagari}/gu,
+  bn: /\p{Script=Bengali}/gu,
+  ta: /\p{Script=Tamil}/gu,
+  si: /\p{Script=Sinhala}/gu,
+  th: /\p{Script=Thai}/gu,
+  my: /\p{Script=Myanmar}/gu,
+  km: /\p{Script=Khmer}/gu,
 }
 
 /** Whether a translation came back in some other language, as far as its letters tell */
 export const isAstray = (language: string, text: string) => {
+  const count = (re: RegExp) => (text.match(re) ?? []).length
+  const letters = count(/\p{L}/gu)
   // A few words may be names and code alone
-  if ((text.match(/\p{L}/gu) ?? []).length < 20) return false
-  if (language.startsWith('zh') && share(text, /[\u3040-\u30ff]/g) > 0.1) return true
-  const script = SCRIPTS[language]
-  if (script !== undefined) return !script.test(text)
-  return /^\p{Script=Latin}/u.test(LANGUAGES[language] ?? '') && share(text, /[\p{Script=Han}\u3040-\u30ff\p{Script=Hangul}]/gu) > 0.3
+  if (letters < 20 || LANGUAGES[language] === undefined) return false
+  const notLatin = letters - count(/\p{Script=Latin}/gu)
+  const own = SCRIPTS[language]
+  if (own === undefined) return notLatin / letters > 0.4
+  // By share, not by a single letter: a file name in the text may be in any language.
+  // Japanese is about half kana. Chinese has none, and Japanese is up to half Chinese characters
+  const least = language === 'ja' ? 0.25 : language.startsWith('zh') ? 0.7 : 0.5
+  return notLatin / letters < 0.1 || count(own) / notLatin < least
 }
 
 export const EN: Words = {
