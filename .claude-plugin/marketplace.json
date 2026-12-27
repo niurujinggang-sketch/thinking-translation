@@ -1,0 +1,11 @@
+{
+  "name": "thinking-translation",
+  "owner": { "name": "thinking-translation contributors" },
+  "plugins": [
+    {
+      "name": "thinking-translation",
+      "source": "./plugin",
+      "description": "Shows Claude's thinking in your language, right below the thinking"
+    }
+  ]
+}
