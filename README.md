@@ -8,7 +8,7 @@ Shows Claude's thinking in your language, in Claude Code (desktop app and termin
 - During a long thought, the part so far is shown at the bottom, over the working line.
 - It starts in your computer's language. To change it, type `/thinking-translation French`, or `/thinking-translation` alone to open a side pane with the language list and all the translations. 41 languages are listed, and any other can be typed by name.
 - `/tt` turns it off, and on again. `/tt open` always shows translations whole, `/tt fold` folds them again. In the desktop app the right-click menu has both too. While it is off, nothing is translated and no usage is spent.
-- The original thinking stays where it is.
+- The original thinking is not changed. In the desktop app, **Transcript view** in the session's title menu decides whether you see it: **Normal** hides it and leaves the translation alone, the view with thinking shows both.
 
 ## Install
 
@@ -58,7 +58,7 @@ Claude Code（デスクトップアプリ・ターミナル）で、Claude の�
 - 長く考えている間は、そこまでの訳がいちばん下（動作中の行の上）に出ます。
 - 最初はパソコンの言語で出ます。`/thinking-translation フランス語` のように入力すると変わります。`/thinking-translation` だけだと、言語の一覧とこれまでの訳を見られるパネルが横に開きます。一覧は41言語で、無い言語も名前を入力すれば使えます。
 - `/tt` と入力するたびに、オフとオンが切り替わります。`/tt open` で全文を出したままにし、`/tt fold` で畳んだ表示に戻します。デスクトップアプリでは右クリックのメニューからも切り替えられます。オフの間は翻訳せず、利用枠も使いません。
-- 元の思考の文章はそのまま残ります。
+- 元の思考の文章は変わりません。デスクトップアプリでは、セッションのタイトルのメニューにある **Transcript view** で、見せるかどうかを選べます。**Normal（通常）** なら原文が隠れて訳だけになり、思考を表示するモードなら両方出ます。
 
 ### 入れ方
 
