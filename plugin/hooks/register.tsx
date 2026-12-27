@@ -324,7 +324,7 @@ async function draw(
   const shown = folded || o.most === undefined ? places : places.slice(-o.most)
   const more = places.length > shown.length ? `(+${places.length - shown.length})\n\n` : ''
   const text = more + list.filter(t => shown.includes(t.toolId)).map(t => t.text).join('\n\n')
-  // Sizes follow the app's own thinking row, which stands right above
+  // Sizes follow the app's own thinking row right above: smaller once opened than folded
   const whole = (
     <Box flexDirection="column" gap="sm">
       {text.split(/\n{2,}/).map(part => (
@@ -347,13 +347,13 @@ async function draw(
       <Button key={'fold-' + id} plain onPress={flip}>
         <Box
           flexDirection={dir === 'rtl' ? 'row-reverse' : 'row'}
-          alignItems="flex-start"
+          alignItems={isOpen ? 'flex-start' : 'center'}
           justifyContent={isOpen ? 'space-between' : 'flex-start'}
           gap={isOpen ? 5 : 1}
         >
           <Box flexShrink={1} minWidth={0}>
             {isOpen ? whole : (
-              <Text dimColor size="footnote" dir={dir} wrap="truncate-end">{line.replace(/\s+/g, ' ')}</Text>
+              <Text dimColor dir={dir} wrap="truncate-end">{line.replace(/\s+/g, ' ')}</Text>
             )}
           </Box>
           <Box flexShrink={0}>
